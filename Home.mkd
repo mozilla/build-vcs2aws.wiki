@@ -1,1 +1,137 @@
-Welcome to the vcs2aws wiki!
+This is a project that was setup to migrate VCS-Sync services from the Datacenter to AWS.
+The weapon of choice for this task was/is ansible.
+
+**This wiki is currently in a state of brain-dump and is unlikely to migrate from that state for a
+while**
+
+## About
+VCS-Sync is a simple service that does hg <-> git conversions (both ways) and then pushes the
+results out to various mirrors/hosting websites etc. You can read more about it on the [Releng
+Wiki](https://wiki.mozilla.org/ReleaseEngineering/VCSSync/)
+
+VCS-Sync has two incarnations at the moment, legacy and modern. (See aforementioned wiki).
+You will see files corresponding to both versions in the repository because their needs and
+infrastructure are slightly different.
+
+## Setup
+
+Setup dynamic inventory for EC2 as mentioned here --
+<http://docs.ansible.com/intro_dynamic_inventory.html#example-aws-ec2-external-inventory-script>
+
+Ensure you have `$AWS_ACCESS_KEY` and `$AWS_SECRET_ACCESS_KEY` set and exported in your
+terminal/environment.
+
+Ensure the right keys for AWS exist in `group_vars/all` like so:
+```
+ansible_ssh_private_key_file: ~/.ssh/ffledgling-keys.pem 
+```
+
+Run `./ec2.py --list`, this will
+ensure all the ec2 infrastructure is working as expected for your AWS account.
+
+Run `ansible-playbook -i /path/to/ec2.py -m ping` (after you `chmod +x ec2.py`) if you already have
+some machines up and running to make sure you can reach them
+
+## Usage
+
+All the **state** is defined by the `config.yml` file.
+The playbooks implement the logic for achieving that state.
+
+None of the playbooks will modify or change any existing machines or state when re-run unless
+specified explicitly. For example if any EC2 instances or Volumes are up and running, running the
+playbook to provision the instances or attach/map the volumes will not create duplicates or destroy
+existing machines/Volumes. Only the missing bits are added and brought upto speed. (i.e aiming for
+idempotency)
+
+1. `provision_instances.playbook.yml` is used to bring up instances as specified in the config.
+   This should ideally be run before everything else. Running it again shouldn't hurt anyway either.
+
+   *Caveat*: Behaviour when you modify the config for an existing (running in AWS) machine and re-run the playbook is
+   undefinied/not-tested.
+
+2. `mapping_dryrun.playbook.yml` is used to handle the following:
+   - Attach Volumes to instances
+    - If an existing volume with a matching name exists, it is used
+    - If it does not, it is created
+   - Mount volumes
+   - Freshly created volumes are formatted after mounting
+
+3. `legacy_software.playbook.yml` is used to setup the legacy instances with the tools and
+   configuration required to have legacy vcs2vcs running on it.
+   The playbook automatically finds only the legacy hosts and runs against (uses AWS 'system' tag)
+
+You can pick and choose which playbook to run depending on what part you're working on, but for a
+fresh system, you can simply run all of them in order.
+
+```
+ansible-playbook -i /path/to/ec2.py -vvvv playbook-to-run.yml
+```
+You can adjust the verbosity according to your preference, personal preference dictates more verbose
+than less.
+
+***ALERT:*** You need to still manually add the actual repositories for conversion into the right
+directories (rsync or similar). You also need to start the jobs manually, see [this wiki
+page](http://people.mozilla.org/~hwine/tmp/vcs2vcs/post_boot_actions.html) for how to do this.
+
+
+## Use Case
+### Scenario
+
+1. Nothing is up
+    - Need to bring up all the instances
+    - Bring up the volumes
+    - attach the volumes to the right intances
+    - format the volumes, mount them
+    - put all the software and tools on the instances
+   All this is handled, simply run all the playbooks in order.
+
+2. Some of the instances are down and some are up
+    - Bring up the missing instances (provision instances playbook)
+    - If an existing volume exists for the instance, it will be mounted, else a new one will be
+      created, attached, formatted and mounted instead. (mapping playbook)
+    - put all the software and tools on the instances ({modern,legacy}\_provisioning)
+
+3. An instance needs to be changed/upgraded to a different type
+   - Manual Steps:
+    - Stop the existing jobs/processes
+    - umount the data-disk (/dev/xvdf or /opt/vcs2vcs)
+    - detach the volume from the instance using the AWS console
+    - terminate the instance
+
+   - Playbook Steps:
+    - Change the config.yml to reflect the new specs
+    - Run all the playbooks in order again.
+    - ???
+    - Profit.
+
+4. Volume ran out of space
+   One possible solution:
+   - Spin up a fresh (extra) instance+volume combination by modifying the config.yml
+   - Run all the playbooks again, so that the fresh instance is prepped and ready.
+   - Manual Step: rsync data across to new instance.
+   - Manual Step: Fire-up jobs on the new instance
+   - When comfortable terminate the old instance
+   - **IMPORTANT** modify the config to indicate the old instance has been removed, after you're
+     done.
+    
+## High Level future goals
+- [ ] Add Modern VCS-Sync software provisioning playbook
+- [ ] Monitoring (AWS or otherwise)/AWS Alarms
+## Nice to have things in the repository
+- [ ] Playbook to pulldown everything, instead of having to do it by hand.
+- [ ] Playbook to snapshot things periodically
+
+## Problems for the future
+- [ ] Multiple Volume Support (This exists in parts, but needs polish/additions before it's
+  useable)
+
+## Caveats
+If one of the playbooks is killed/stopped in between some task and then restarted,
+there might be problem (partially tagged instances/volumes are an example). Please try to avoid
+stopping the playbook itself from running (failures from the playbook itself are just fine).
+
+## Misc
+This is the if you're ever bored section.
+
+- [ ] Cost analysis of if it's more efficient to split repositories across multiple smaller
+  instances (4/8 x t2.micro vs 1 x c4.large)
